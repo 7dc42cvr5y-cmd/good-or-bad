@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Good or Bad?</title>
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Good or Bad?">
+<meta name="theme-color" content="#DAD7CD">
+<style>
+  :root { --bg:#DAD7CD; --ink:#24231F; --deep:#CBC7BA; }
+  body.good { --bg:#22C36B; --ink:#04240F; --deep:#17AE5B; }
+  body.bad  { --bg:#FF5245; --ink:#2B0402; --deep:#EE3A2D; }
+  * { box-sizing:border-box; margin:0; }
+  html, body { height:100%; overflow:hidden; }
+  body {
+    background:var(--bg); color:var(--ink);
+    font-family:ui-rounded, "SF Pro Rounded", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    transition:background-color .18s linear;
+    -webkit-tap-highlight-color:transparent;
+  }
+  button, select { font:inherit; color:inherit; }
+  :focus-visible { outline:3px solid var(--ink); outline-offset:3px; }
+
+  main { position:relative; height:100vh; height:100dvh; display:flex; flex-direction:column;
+    padding:max(14px,env(safe-area-inset-top)) max(18px,env(safe-area-inset-right)) max(18px,env(safe-area-inset-bottom)) max(18px,env(safe-area-inset-left)); }
+  header, footer { position:relative; z-index:2; display:flex; justify-content:space-between; align-items:center; gap:12px; min-height:44px; font-size:17px; font-weight:650; }
+  #team { background:none; border:2px solid var(--ink); border-radius:99px; min-height:44px; padding:0 18px; font-weight:750; cursor:pointer; }
+  #note { text-align:right; }
+  #stage { position:relative; z-index:2; flex:1; min-height:0; display:flex; flex-direction:column; justify-content:center; align-items:center; text-align:center; }
+  #word { font-weight:900; line-height:.92; letter-spacing:-.035em; white-space:nowrap; }
+  #line { margin-top:20px; font-size:clamp(24px,7vw,46px); line-height:1.16; font-weight:700; max-width:17em; text-wrap:balance; }
+  #score { font-variant-numeric:tabular-nums; }
+
+  /* Loud mode: the word takes over the whole screen */
+  #loud { position:absolute; inset:0; z-index:1; overflow:hidden; display:none; flex-direction:column; justify-content:space-between; color:var(--deep); font-weight:900; font-size:15vh; line-height:.9; letter-spacing:-.03em; white-space:nowrap; }
+  body.big #loud { display:flex; }
+  #loud div { width:max-content; animation:slide 9s linear infinite; }
+  #loud div:nth-child(even) { animation-direction:reverse; }
+  @keyframes slide { to { transform:translateX(-50%); } }
+  @keyframes up   { 0% { transform:translateY(45vh) scale(.7);} 60% { transform:translateY(-3vh) scale(1.05);} 100% { transform:none; } }
+  @keyframes down { 0% { transform:translateY(-60vh);} 55% { transform:translateY(2vh) rotate(-5deg);} 75% { transform:translateY(-1vh) rotate(-2deg);} 100% { transform:rotate(-3deg);} }
+  body.good #word.in { animation:up .5s cubic-bezier(.2,.8,.3,1); }
+  body.bad  #word.in { animation:down .55s cubic-bezier(.5,0,.6,1); }
+  body.bad  #word { transform:rotate(-3deg); }
+
+  dialog { margin:auto auto 0; width:100%; max-width:520px; border:0; border-radius:26px 26px 0 0; padding:24px 22px max(24px,env(safe-area-inset-bottom)); background:#FBFAF6; color:#24231F; --ink:#24231F; }
+  dialog::backdrop { background:rgba(20,18,14,.5); }
+  dialog label, dialog .lab { display:block; font-weight:700; font-size:17px; margin-bottom:8px; }
+  dialog select { width:100%; min-height:50px; font-size:18px; border:2px solid #24231F; border-radius:14px; background:#fff; padding:0 12px; margin-bottom:20px; }
+  .row { display:flex; gap:10px; }
+  .row button, .wide { flex:1; min-height:50px; border-radius:14px; border:2px solid #24231F; background:transparent; font-weight:700; font-size:17px; cursor:pointer; }
+  #lag { margin:10px 0 20px; font-size:16px; color:#55524A; }
+  .row .main { background:#24231F; color:#FBFAF6; }
+  @media (min-width:700px) { dialog { margin:auto; border-radius:26px; } }
+  @media (max-height:460px) { #line { margin-top:8px; font-size:22px; } }
+  @media (prefers-reduced-motion:reduce) { #loud div, #word.in { animation:none !important; } }
+</style>
+</head>
+<body>
+<main>
+  <div id="loud" aria-hidden="true"></div>
+  <header><button id="team" type="button" aria-haspopup="dialog">Bears</button><span id="note"></span></header>
+  <div id="stage" aria-live="polite"><div id="word"></div><p id="line"></p></div>
+  <footer><span id="score"></span></footer>
+</main>
+
+<dialog id="settings" aria-label="Settings">
+  <label for="pick">Whose side are you on?</label>
+  <select id="pick"></select>
+  <label for="src">What are you watching on?</label>
+  <select id="src"></select>
+  <span class="lab">Is it matching the TV?</span>
+  <div class="row"><button type="button" id="early">It's too early</button><button type="button" id="late">It's too late</button></div>
+  <p id="lag"></p>
+  <div class="row"><button type="button" id="demo">Play a demo</button><button type="button" id="done" class="main">Done</button></div>
+</dialog>
+
+<script>
+"use strict";
+/* ---------- Things you might want to tweak ---------- */
+const POLL_MS = 10000;        // how often to ask ESPN while a game is on
+const PLAY_SECONDS = 8;       // ESPN stamps roughly the start of a play; wait for it to finish
+const ASSUMED_FEED_LAG = 30;  // used only if a play has no timestamp
+const HOLD_MS = 4000;         // shortest time a verdict stays up
+// Seconds behind the stadium. Averages measured at Super Bowl LX (Stats Perform, Feb 2026).
+// Netflix and other streams weren't in that test, so they use the best measured stream.
+const SOURCES = {
+  auto:    ["Work it out for me", null],
+  stream:  ["Netflix, Prime or Peacock", 48],
+  cable:   ["Cable or satellite", 38],
+  antenna: ["Antenna", 19],
+  bundle:  ["YouTube TV or Hulu Live", 53],
+  directv: ["DirecTV Stream", 60],
+  nflplus: ["NFL+ app", 62],
+};
+const TEAMS = {ARI:"Cardinals",ATL:"Falcons",BAL:"Ravens",BUF:"Bills",CAR:"Panthers",CHI:"Bears",CIN:"Bengals",CLE:"Browns",DAL:"Cowboys",DEN:"Broncos",DET:"Lions",GB:"Packers",HOU:"Texans",IND:"Colts",JAX:"Jaguars",KC:"Chiefs",LV:"Raiders",LAC:"Chargers",LAR:"Rams",MIA:"Dolphins",MIN:"Vikings",NE:"Patriots",NO:"Saints",NYG:"Giants",NYJ:"Jets",PHI:"Eagles",PIT:"Steelers",SF:"49ers",SEA:"Seahawks",TB:"Buccaneers",TEN:"Titans",WSH:"Commanders"};
+const HOSTS = ["https://site.api.espn.com", "https://site.web.api.espn.com"];
+const PATH = "/apis/site/v2/sports/football/nfl/";
+
+/* ---------- The brain: is this play good or bad? ----------
+   g = {me, home, away, name:{id:nickname}}   returns {v:"good"|"bad"|"none", big, line} */
+function judge(p, prev, g) {
+  const type = (p.type && p.type.text) || "", text = p.text || "";
+  const off = String(p.start?.team?.id ?? ""), end = String(p.end?.team?.id ?? off);
+  const other = id => id === g.home ? g.away : g.home;
+  const N = id => g.name[id] || "They";
+  const out = (forTeam, big, line) => ({ v: forTeam === g.me ? "good" : "bad", big: !!big, line });
+  const none = line => ({ v:"none", big:false, line });
+
+  if (/^end of game/i.test(type)) return none("That's the end.");
+  if (/end of half/i.test(type)) return none("Halftime. Go stretch.");
+  if (/^end|timeout|warning|coin toss/i.test(type)) return none("Break in play.");
+  if (!off) return none("Nothing to feel yet.");
+
+  // Points on the board beat everything else
+  const dh = (p.homeScore ?? 0) - (prev?.homeScore ?? 0), da = (p.awayScore ?? 0) - (prev?.awayScore ?? 0);
+  if (p.scoringPlay || dh > 0 || da > 0) {
+    const who = dh > da ? g.home : da > dh ? g.away : end;
+    const pts = Math.max(dh, da);
+    if (/touchdown/i.test(type) || /TOUCHDOWN/.test(text) && !/field goal/i.test(type) || pts >= 6) return out(who, true, `${N(who)} touchdown!`);
+    if (/field goal/i.test(type)) return out(who, true, `${N(who)} kicked it in for 3 points.`);
+    if (/safety/i.test(type + text)) return out(who, true, `${N(who)} got 2 surprise points.`);
+    return out(who, true, `${N(who)} scored.`);
+  }
+
+  const swapped = end !== off;
+  if (/kickoff/i.test(type)) {
+    if (!swapped && /onside|recovered|muff/i.test(text)) return out(off, true, `${N(off)} kicked it and got it back!`);
+    const rec = other(off), togo = p.end?.yardsToEndzone;
+    if (togo > 0 && togo <= 55) return out(rec, togo <= 35, `${N(rec)} ran the kick back a long way.`);
+    if (togo >= 80) return out(off, false, `${N(rec)} are starting from far back.`);
+    return none(`Normal kickoff. ${N(rec)} have the ball.`);
+  }
+  if (/block/i.test(type)) return out(other(off), true, `${N(other(off))} blocked the kick!`);
+  if (/punt/i.test(type)) {
+    if (!swapped && /muff|fumble/i.test(text)) return out(off, true, `${N(other(off))} dropped the kick. ${N(off)} got it!`);
+    return out(other(off), false, `${N(off)} ran out of tries and kicked it away.`);
+  }
+  if (/field goal/i.test(type)) return out(other(off), true, `${N(off)} missed the kick. No points.`);
+
+  const down = p.start?.down || 0, dist = p.start?.distance || 10;
+  if (/intercept/i.test(type)) return out(swapped ? end : other(off), true, `${N(swapped ? end : other(off))} stole the ball!`);
+  if (swapped && (/fumble/i.test(type) || /FUMBLES/.test(text) || p.isTurnover) && !(down === 4 && !/FUMBLES|fumble/.test(type + text)))
+    return out(end, true, `${N(off)} dropped the ball. ${N(end)} got it!`);
+  if (swapped && down === 4) return out(end, true, `${N(off)} went for it and failed. ${N(end)} ball!`);
+
+  if (/spiked/i.test(text)) return none("Stopping the clock on purpose.");
+  if (/kneel/i.test(text)) {
+    const h = p.homeScore ?? 0, a = p.awayScore ?? 0;
+    if (h === a) return none("Letting the clock run.");
+    return (h > a ? g.home : g.away) === off ? out(off, false, `${N(off)} are running out the clock.`) : none("Letting the clock run.");
+  }
+
+  // Yards actually gained, counting any penalty tacked on
+  let gain = Number(p.statYardage) || 0;
+  const flag = p.isPenalty && p.penalty?.status?.slug !== "declined";
+  const s = p.start?.yardsToEndzone, e = p.end?.yardsToEndzone;
+  const purePenalty = /^penalty$/i.test(type);
+  if (flag && !purePenalty && !swapped && s > 0 && e > 0) gain = s - e;
+  const first = !swapped && p.end?.down === 1 && gain > 0;
+  const y = n => `${Math.abs(n)} yard${Math.abs(n) === 1 ? "" : "s"}`;
+
+  if (purePenalty) {
+    if (!gain) return none("Penalty, but nothing changes.");
+    return gain > 0 ? out(off, false, `Penalty on the ${N(other(off))}.`) : out(other(off), false, `Penalty on the ${N(off)}.`);
+  }
+  if (/sack/i.test(type)) return out(other(off), false, `${N(off)} quarterback got flattened.`);
+  if (first) return gain >= 20
+    ? out(off, true, `Huge! ${N(off)} went ${y(gain)}.`)
+    : out(off, false, `${N(off)} got enough yards to keep going.`);
+  const need = down === 1 ? .4 : down === 2 ? .6 : 1;
+  if (gain >= dist * need) return out(off, gain >= 20, `${N(off)} gained ${y(gain)}.`);
+  if (/incompletion/i.test(type)) return out(other(off), false, `${N(off)} threw it. Nobody caught it.`);
+  if (gain < 0) return out(other(off), false, `${N(off)} went backwards ${y(gain)}.`);
+  if (gain === 0) return out(other(off), false, `${N(off)} got nowhere.`);
+  return out(other(off), false, `${N(off)} only got ${y(gain)}. Needed ${dist}.`);
+}
+
+/* ---------- State ---------- */
+const $ = id => document.getElementById(id);
+const save = (k, v) => { try { localStorage.setItem("gob." + k, v); } catch {} };
+const load = (k, d) => { try { return localStorage.getItem("gob." + k) ?? d; } catch { return d; } };
+let team = TEAMS[load("team")] ? load("team") : "CHI";
+let source = SOURCES[load("source")] ? load("source") : "auto";
+let nudge = Number(load("nudge", 0)) || 0;
+let run = 0, game = null, plays = new Map(), shown = new Set(), current = null, lastSwap = 0, lastOk = 0, demoOn = false;
+
+function autoSource() {
+  const b = (game?.channel || "").toLowerCase();
+  return /netflix|prime|amazon|peacock|youtube|espn\+|paramount/.test(b) ? "stream" : /nfl\+/.test(b) ? "nflplus" : "cable";
+}
+const delay = () => Math.max(0, SOURCES[source === "auto" ? autoSource() : source][1] + nudge);
+
+/* ---------- Screen ---------- */
+function fit() {
+  const w = $("word"); w.style.fontSize = "100px";
+  const room = $("stage").clientWidth, tall = $("stage").clientHeight * .55;
+  w.style.fontSize = Math.min(100 * room * .97 / Math.max(1, w.offsetWidth), tall) + "px";
+}
+function show(v, line, big) {
+  const word = { good:"GOOD", bad:"BAD", none:"NOTHING", wait:"SOON", oops:"HMM" }[v];
+  document.body.className = (v === "good" || v === "bad" ? v : "") + (big ? " big" : "");
+  $("word").textContent = word; $("line").textContent = line; fit();
+  $("word").classList.remove("in"); void $("word").offsetWidth; $("word").classList.add("in");
+  if (big) $("loud").innerHTML = Array(8).fill(`<div>${(word + " ").repeat(16)}</div>`).join("");
+  document.querySelector("meta[name=theme-color]").content = getComputedStyle(document.body).getPropertyValue("--bg").trim();
+  if (big && navigator.vibrate) navigator.vibrate(v === "good" ? [90,60,90,60,200] : [500]);
+}
+function idle(v, line) { if (current !== line) { current = line; show(v, line, false); $("score").textContent = ""; } }
+function present(item) {
+  current = item.id; lastSwap = Date.now();
+  show(item.r.v, item.fix ? "They checked the replay. " + item.r.line : item.r.line, item.r.big);
+  if (item.home != null) $("score").textContent = `${game.name[game.away]} ${item.away}, ${game.name[game.home]} ${item.home}`;
+}
+
+/* ---------- Talking to ESPN ---------- */
+let host = 0;
+async function get(path) {
+  for (let i = 0; i < HOSTS.length; i++) {
+    try {
+      const r = await fetch(HOSTS[host] + PATH + path, { cache:"no-store" });
+      if (!r.ok) throw new Error(r.status);
+      const j = await r.json(); lastOk = Date.now(); return j;
+    } catch (err) { host = (host + 1) % HOSTS.length; if (i === HOSTS.length - 1) throw err; }
+  }
+}
+function findGame(board) {
+  const mine = (board.events || []).filter(e => e.competitions?.[0]?.competitors?.some(c => c.team?.abbreviation === team));
+  const rank = { in:0, pre:1, post:2 };
+  mine.sort((a, b) => (rank[a.status?.type?.state] ?? 3) - (rank[b.status?.type?.state] ?? 3));
+  const e = mine[0]; if (!e) return null;
+  const c = e.competitions[0], g = { id:e.id, start:new Date(e.date), state:e.status?.type?.state, name:{}, channel:(c.broadcasts || []).flatMap(b => b.names || []).join(" ") };
+  for (const t of c.competitors) {
+    const id = String(t.team.id); g[t.homeAway] = id;
+    g.name[id] = TEAMS[t.team.abbreviation] || t.team.name || t.team.abbreviation;
+    if (t.team.abbreviation === team) g.me = id;
+  }
+  return g;
+}
+function flatten(sum) {
+  const seen = new Map();
+  for (const d of [...(sum.drives?.previous || []), ...(sum.drives?.current ? [sum.drives.current] : [])])
+    for (const p of d.plays || []) seen.set(String(p.id), p);
+  return [...seen.values()];
+}
+function ingest(list, firstLoad) {
+  const now = Date.now(); let prev = null;
+  for (const p of list) {
+    const id = String(p.id), r = judge(p, prev, game), old = plays.get(id);
+    const stamp = Date.parse(p.wallclock);
+    const item = old || { id, base: Number.isFinite(stamp) ? stamp + PLAY_SECONDS * 1000 : now - ASSUMED_FEED_LAG * 1000 };
+    // A replay review can flip the play already on screen
+    if (old && current === id && shown.has(id) && r.v !== old.r.v && r.v !== "none") {
+      item.fix = true; item.base = now - ASSUMED_FEED_LAG * 1000; shown.delete(id);
+    }
+    Object.assign(item, { r, home:p.homeScore, away:p.awayScore });
+    plays.set(id, item); prev = p;
+  }
+  if (firstLoad) { // joined mid-game: skip straight to the latest play the TV has shown
+    const due = [...plays.values()].filter(i => i.base + delay() * 1000 <= now);
+    due.slice(0, -1).forEach(i => shown.add(i.id));
+  }
+}
+function tick() {
+  if (!game) return;
+  const now = Date.now();
+  let due = [...plays.values()].filter(i => !shown.has(i.id) && i.base + delay() * 1000 <= now);
+  if (due.length > 2) { due.slice(0, -2).filter(i => !i.r.big).forEach(i => shown.add(i.id)); due = due.filter(i => !shown.has(i.id)); }
+  if (due.length && now - lastSwap >= HOLD_MS) { shown.add(due[0].id); present(due[0]); }
+  if (!demoOn) $("note").textContent = lastOk && now - lastOk > 45000 && game.state === "in" ? "Lost the feed. Retrying." : "";
+}
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function start() {
+  const me = ++run; demoOn = false; game = null; plays.clear(); shown.clear(); current = null; lastSwap = 0;
+  $("team").textContent = TEAMS[team]; $("note").textContent = ""; idle("wait", `Looking for the ${TEAMS[team]} game.`);
+  let firstLoad = true;
+  while (me === run) {
+    let wait = POLL_MS;
+    try {
+      if (!game || game.state === "pre") {
+        const g = findGame(await get("scoreboard")); if (me !== run) return;
+        if (!g) { idle("none", `No ${TEAMS[team]} game this week.`); wait = 600000; }
+        else {
+          game = g; labels();
+          const early = g.start - Date.now();
+          if (g.state === "pre") {
+            const when = g.start.toLocaleString([], early > 20 * 3600e3 ? { weekday:"long", hour:"numeric", minute:"2-digit" } : { hour:"numeric", minute:"2-digit" });
+            idle("wait", early > 0 ? `${g.name[g.away]} at ${g.name[g.home]}, ${when}.` : "Waiting for the first play.");
+            wait = early > 600000 ? 60000 : 15000;
+          }
+        }
+      }
+      if (game && game.state !== "pre") {
+        const sum = await get("summary?event=" + game.id); if (me !== run) return;
+        const list = flatten(sum), comp = sum.header?.competitions?.[0];
+        ingest(list, firstLoad);
+        if (!list.length) idle("wait", "Waiting for the first play."); else firstLoad = false;
+        const state = comp?.status?.type?.state; if (state) game.state = state;
+        if (state === "post" && !plays.has("final")) {
+          const pts = Object.fromEntries((comp.competitors || []).map(c => [c.homeAway, Number(c.score)]));
+          const mine = game.me === game.home ? pts.home : pts.away, theirs = game.me === game.home ? pts.away : pts.home;
+          if (Number.isFinite(mine) && Number.isFinite(theirs)) {
+            const lastBase = Math.max(0, ...[...plays.values()].map(i => i.base));
+            plays.set("final", { id:"final", base:lastBase + 1000, home:pts.home, away:pts.away,
+              r: mine === theirs ? { v:"none", big:false, line:"It's a tie. Nobody's happy." } : { v: mine > theirs ? "good" : "bad", big:true, line:`${TEAMS[team]} ${mine > theirs ? "won" : "lost"}!`.replace("lost!", "lost.") } });
+          }
+        }
+        if (state === "post") wait = 300000;
+      }
+    } catch (err) {
+      console.warn("Feed problem:", err);
+      if (!plays.size) idle("oops", "Can't reach the live game feed. Trying again.");
+    }
+    await sleep(wait);
+  }
+}
+
+/* ---------- Demo: plays from Bears at Bills, Dec 19 2026 ---------- */
+function demoPlays() {
+  // type, offence, end team, yards, down, distance, next down, away(CHI), home(BUF), text
+  const rows = [
+    ["Kickoff",2,3,24,0,0,1,0,0],["Pass Reception",3,3,9,1,10,2,0,0],["Rush",3,3,2,2,1,1,0,0],["Rush",3,3,2,2,4,3,0,0],
+    ["Pass Reception",3,3,33,3,2,1,0,0],["Pass Incompletion",3,3,0,1,10,2,0,0],["Rushing Touchdown",3,3,18,2,10,-1,7,0],["Official Timeout",3,3,0,-1,0,-1,7,0],
+    ["Sack",2,2,-4,1,10,2,7,0],["Passing Touchdown",2,2,22,1,10,-1,7,6],["Penalty",2,2,-4,1,10,1,7,6],["Punt",3,2,0,4,12,1,7,6],
+    ["Pass Interception Return",2,3,0,2,10,1,7,6],["Field Goal Missed",3,2,50,4,8,1,7,6],
+  ];
+  return rows.map((r, i) => ({ id:"d" + i, type:{ text:r[0] }, start:{ team:{ id:r[1] }, down:r[4], distance:r[5] }, end:{ team:{ id:r[2] }, down:r[6] }, statYardage:r[3], awayScore:r[7], homeScore:r[8], scoringPlay:/Touchdown/.test(r[0]), text:"" }));
+}
+async function demo() {
+  const me = ++run; demoOn = true; plays.clear(); shown.clear();
+  game = { me:"3", home:"2", away:"3", name:{ 2:"Bills", 3:"Bears" }, state:"in", channel:"" };
+  $("team").textContent = "Bears"; $("note").textContent = "Demo";
+  let prev = null;
+  for (const p of demoPlays()) {
+    if (me !== run) return;
+    present({ id:p.id, r:judge(p, prev, game), home:p.homeScore, away:p.awayScore }); prev = p;
+    await sleep(4200);
+  }
+  if (me === run) start();
+}
+
+/* ---------- Settings ---------- */
+function labels() {
+  const s = $("src"); s.options[0].textContent = game?.channel && !demoOn ? `Work it out for me (${game.channel})` : SOURCES.auto[0];
+  $("lag").textContent = `Verdicts wait about ${delay()} seconds so they land with the TV.`;
+}
+for (const [k, n] of Object.entries(TEAMS).sort((a, b) => a[1].localeCompare(b[1]))) $("pick").add(new Option(n, k));
+for (const [k, [n]] of Object.entries(SOURCES)) $("src").add(new Option(n, k));
+$("team").onclick = () => { $("pick").value = team; $("src").value = source; labels(); $("settings").showModal(); };
+$("pick").onchange = e => { team = e.target.value; save("team", team); start(); };
+$("src").onchange = e => { source = e.target.value; nudge = 0; save("source", source); save("nudge", 0); labels(); };
+const shift = n => { if (delay() + n < 0) return; nudge += n; save("nudge", nudge); labels(); };
+$("early").onclick = () => shift(5);
+$("late").onclick = () => shift(-5);
+$("done").onclick = () => $("settings").close();
+$("demo").onclick = () => { $("settings").close(); demo(); };
+$("settings").onclick = e => { if (e.target === $("settings")) $("settings").close(); };
+
+/* Keep the phone from going to sleep */
+let lock = null;
+async function awake() { try { if (!lock || lock.released) lock = await navigator.wakeLock.request("screen"); } catch {} }
+document.addEventListener("pointerdown", awake);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) awake(); });
+addEventListener("resize", fit);
+setInterval(tick, 500);
+awake(); start();
+</script>
+</body>
+</html>
