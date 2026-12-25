@@ -107,7 +107,7 @@ function judge(p, prev, g) {
   const off = String(p.start?.team?.id ?? ""), end = String(p.end?.team?.id ?? off);
   const other = id => id === g.home ? g.away : g.home;
   const N = id => g.name[id] || "They";
-  const out = (forTeam, big, line) => ({ v: forTeam === g.me ? "good" : "bad", big: !!big, line });
+  const out = (forTeam, big, line) => ({ v: forTeam === g.me ? "good" : "bad", big: !!big, line, team: forTeam });
   const none = line => ({ v:"none", big:false, line });
 
   if (/^end of game/i.test(type)) return none("That's the end.");
@@ -177,6 +177,19 @@ function judge(p, prev, g) {
   if (gain < 0) return out(other(off), false, `${N(off)} went backwards ${y(gain)}.`);
   if (gain === 0) return out(other(off), false, `${N(off)} got nowhere.`);
   return out(other(off), false, `${N(off)} only got ${y(gain)}. Needed ${dist}.`);
+}
+
+/* ESPN has no separate play for the kick after a touchdown: the result is added
+   to the touchdown itself, as pointAfterAttempt. scorer = team that got the touchdown. */
+function judgeExtra(p, scorer, g) {
+  const a = p.pointAfterAttempt, t = a?.text || "", text = p.text || "";
+  if (!scorer || !/extra point|two.?point|conversion/i.test(t)) return null;
+  const two = /two|conversion/i.test(t), made = Number(a.value) > 0;
+  if (!made && !/miss|fail|block|no good|abort/i.test(t + " " + text)) return null; // result not in yet
+  const N = g.name[scorer] || "They", wins = made ? scorer : scorer === g.home ? g.away : g.home;
+  const line = two ? (made ? `${N} went for 2 extra points and got them!` : `${N} went for 2 extra points and failed.`)
+    : made ? `${N} kicked the extra point.` : /block/i.test(t + text) ? `${N} extra point got blocked!` : `${N} missed the extra point!`;
+  return { v: wins === g.me ? "good" : "bad", big: two || !made, line, points: made ? Number(a.value) : 0 };
 }
 
 /* ---------- State ---------- */
@@ -261,21 +274,30 @@ function ingest(list, firstLoad) {
     } else if (old && current === id && r.line !== old.r.line) $("line").textContent = r.line; // small stat correction
     Object.assign(item, { r, type, home:p.homeScore, away:p.awayScore });
     plays.set(id, item); prev = p;
+    const x = judgeExtra(p, r.team, game), xid = id + ":extra";
+    if (x) {
+      // Until the kick is shown, leave its point off the score so it isn't spoiled
+      if (r.team === game.home) item.home -= x.points; else item.away -= x.points;
+      const had = plays.get(xid), next = Date.parse(list[list.indexOf(p) + 1]?.wallclock);
+      let base = firstLoad ? item.base + 60000 : Math.max(item.base + 20000, now - ASSUMED_FEED_LAG * 1000);
+      if (Number.isFinite(next)) base = Math.max(item.base + 1000, Math.min(base, next));
+      plays.set(xid, Object.assign(had || { id:xid, base }, { r:x, type:"extra", home:p.homeScore, away:p.awayScore }));
+    } else if (!shown.has(xid)) plays.delete(xid);
   }
   if (firstLoad) { // joined mid-game: skip straight to the latest play the TV has shown
-    const due = [...plays.values()].filter(i => i.base + delay() * 1000 <= now);
+    const due = [...plays.values()].filter(i => i.base + delay() * 1000 <= now).sort((a, b) => a.base - b.base);
     due.slice(0, -1).forEach(i => shown.add(i.id));
   }
 }
 function tick() {
   if (!game) return;
   const now = Date.now();
-  let due = [...plays.values()].filter(i => !shown.has(i.id) && i.base + delay() * 1000 <= now);
+  let due = [...plays.values()].filter(i => !shown.has(i.id) && i.base + delay() * 1000 <= now).sort((a, b) => a.base - b.base);
   if (due.length > 2) { due.slice(0, -2).filter(i => !i.r.big).forEach(i => shown.add(i.id)); due = due.filter(i => !shown.has(i.id)); }
   if (due.length && now - lastSwap >= HOLD_MS) { shown.add(due[0].id); present(due[0]); }
   if (demoOn) return;
   // The feed runs ahead of the TV, so a long silence usually means a review or an injury
-  const onScreen = plays.get(current), newest = [...plays.keys()].pop();
+  const onScreen = plays.get(current), newest = [...plays.values()].reduce((a, b) => b.base >= a.base ? b : a, { base:0 }).id;
   const stuck = onScreen && current === newest && onScreen.r.v !== "none" && now - lastSwap > LONG_PAUSE_MS;
   $("note").textContent = game.state !== "in" ? "" : now - lastOk > 45000 ? "Lost the feed. Retrying." : stuck ? "Long pause. This call might change." : "";
 }
@@ -335,7 +357,8 @@ function demoPlays() {
     ["Sack",2,2,-4,1,10,2,7,0],["Passing Touchdown",2,2,22,1,10,-1,7,6],["Penalty",2,2,-4,1,10,1,7,6],["Punt",3,2,0,4,12,1,7,6],
     ["Pass Interception Return",2,3,0,2,10,1,7,6],["Field Goal Missed",3,2,50,4,8,1,7,6],
   ];
-  return rows.map((r, i) => ({ id:"d" + i, type:{ text:r[0] }, start:{ team:{ id:r[1] }, down:r[4], distance:r[5] }, end:{ team:{ id:r[2] }, down:r[6] }, statYardage:r[3], awayScore:r[7], homeScore:r[8], scoringPlay:/Touchdown/.test(r[0]), text:"" }));
+  return rows.map((r, i) => ({ id:"d" + i, type:{ text:r[0] }, start:{ team:{ id:r[1] }, down:r[4], distance:r[5] }, end:{ team:{ id:r[2] }, down:r[6] }, statYardage:r[3], awayScore:r[7], homeScore:r[8], scoringPlay:/Touchdown/.test(r[0]), text:"",
+    pointAfterAttempt: !/Touchdown/.test(r[0]) ? null : r[1] === 3 ? { text:"Extra Point Good", value:1 } : { text:"Extra Point Missed", value:0 } }));
 }
 async function demo() {
   const me = ++run; demoOn = true; plays.clear(); shown.clear();
@@ -344,8 +367,10 @@ async function demo() {
   let prev = null;
   for (const p of demoPlays()) {
     if (me !== run) return;
-    present({ id:p.id, r:judge(p, prev, game), home:p.homeScore, away:p.awayScore }); prev = p;
+    const r = judge(p, prev, game), x = judgeExtra(p, r.team, game); prev = p;
+    present({ id:p.id, r, home:p.homeScore, away:p.awayScore - (x?.points || 0) });
     await sleep(4200);
+    if (x && me === run) { present({ id:p.id + "x", r:x, home:p.homeScore, away:p.awayScore }); await sleep(4200); }
   }
   if (me === run) start();
 }
