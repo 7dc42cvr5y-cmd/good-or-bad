@@ -83,6 +83,7 @@
 const POLL_MS = 10000;        // how often to ask ESPN while a game is on
 const PLAY_SECONDS = 8;       // ESPN stamps roughly the start of a play; wait for it to finish
 const ASSUMED_FEED_LAG = 30;  // used only if a play has no timestamp
+const LONG_PAUSE_MS = 45000;  // no new play for this long after a verdict: warn that it may change
 const HOLD_MS = 4000;         // shortest time a verdict stays up
 // Seconds behind the stadium. Averages measured at Super Bowl LX (Stats Perform, Feb 2026).
 // Netflix and other streams weren't in that test, so they use the best measured stream.
@@ -185,7 +186,7 @@ const load = (k, d) => { try { return localStorage.getItem("gob." + k) ?? d; } c
 let team = TEAMS[load("team")] ? load("team") : "CHI";
 let source = SOURCES[load("source")] ? load("source") : "auto";
 let nudge = Number(load("nudge", 0)) || 0;
-let run = 0, game = null, plays = new Map(), shown = new Set(), current = null, lastSwap = 0, lastOk = 0, demoOn = false;
+let run = 0, game = null, plays = new Map(), shown = new Set(), current = null, lastReal = null, lastSwap = 0, lastOk = 0, demoOn = false;
 
 function autoSource() {
   const b = (game?.channel || "").toLowerCase();
@@ -211,7 +212,8 @@ function show(v, line, big) {
 function idle(v, line) { if (current !== line) { current = line; show(v, line, false); $("score").textContent = ""; } }
 function present(item) {
   current = item.id; lastSwap = Date.now();
-  show(item.r.v, item.fix ? "They checked the replay. " + item.r.line : item.r.line, item.r.big);
+  if (item.r.v !== "none" && item.id !== "final") lastReal = item.id;
+  show(item.r.v, item.fix ? "The call changed. " + item.r.line : item.r.line, item.r.big);
   if (item.home != null) $("score").textContent = `${game.name[game.away]} ${item.away}, ${game.name[game.home]} ${item.home}`;
 }
 
@@ -251,11 +253,13 @@ function ingest(list, firstLoad) {
     const id = String(p.id), r = judge(p, prev, game), old = plays.get(id);
     const stamp = Date.parse(p.wallclock);
     const item = old || { id, base: Number.isFinite(stamp) ? stamp + PLAY_SECONDS * 1000 : now - ASSUMED_FEED_LAG * 1000 };
-    // A replay review can flip the play already on screen
-    if (old && current === id && shown.has(id) && r.v !== old.r.v && r.v !== "none") {
+    const type = p.type?.text || "";
+    // A replay can change the last real play, even if a timeout has been shown since.
+    // Compare type and loudness too: an incompletion turned interception is BAD both times.
+    if (old && lastReal === id && shown.has(id) && r.v !== "none" && (r.v !== old.r.v || r.big !== old.r.big || type !== old.type)) {
       item.fix = true; item.base = now - ASSUMED_FEED_LAG * 1000; shown.delete(id);
-    }
-    Object.assign(item, { r, home:p.homeScore, away:p.awayScore });
+    } else if (old && current === id && r.line !== old.r.line) $("line").textContent = r.line; // small stat correction
+    Object.assign(item, { r, type, home:p.homeScore, away:p.awayScore });
     plays.set(id, item); prev = p;
   }
   if (firstLoad) { // joined mid-game: skip straight to the latest play the TV has shown
@@ -269,12 +273,16 @@ function tick() {
   let due = [...plays.values()].filter(i => !shown.has(i.id) && i.base + delay() * 1000 <= now);
   if (due.length > 2) { due.slice(0, -2).filter(i => !i.r.big).forEach(i => shown.add(i.id)); due = due.filter(i => !shown.has(i.id)); }
   if (due.length && now - lastSwap >= HOLD_MS) { shown.add(due[0].id); present(due[0]); }
-  if (!demoOn) $("note").textContent = lastOk && now - lastOk > 45000 && game.state === "in" ? "Lost the feed. Retrying." : "";
+  if (demoOn) return;
+  // The feed runs ahead of the TV, so a long silence usually means a review or an injury
+  const onScreen = plays.get(current), newest = [...plays.keys()].pop();
+  const stuck = onScreen && current === newest && onScreen.r.v !== "none" && now - lastSwap > LONG_PAUSE_MS;
+  $("note").textContent = game.state !== "in" ? "" : now - lastOk > 45000 ? "Lost the feed. Retrying." : stuck ? "Long pause. This call might change." : "";
 }
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function start() {
-  const me = ++run; demoOn = false; game = null; plays.clear(); shown.clear(); current = null; lastSwap = 0;
+  const me = ++run; demoOn = false; game = null; plays.clear(); shown.clear(); current = null; lastReal = null; lastSwap = 0;
   $("team").textContent = TEAMS[team]; $("note").textContent = ""; idle("wait", `Looking for the ${TEAMS[team]} game.`);
   let firstLoad = true;
   while (me === run) {
